@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>标签噪声审核</title>
+<style>
+  :root {
+    --color-correct2: #f39c12;
+    --color-correct: #27ae60;
+    --color-incorrect: #e74c3c;
+    --color-unclear: #3498db;
+    --color-unreviewed: #bdc3c7;
+    --bg: #f0f2f5;
+    --card-bg: #ffffff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg); color: #2c3e50; padding-bottom: 100px;
+  }
+
+  /* ===== 顶部固定工具栏 ===== */
+  .toolbar {
+    position: sticky; top: 0; z-index: 100;
+    background: #fff; border-bottom: 1px solid #e0e0e0;
+    padding: 12px 24px; display: flex; align-items: center; gap: 24px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06); flex-wrap: wrap;
+  }
+  .toolbar h1 { font-size: 20px; white-space: nowrap; }
+  .toolbar .stats { display: flex; gap: 16px; font-size: 14px; flex-wrap: wrap; }
+  .toolbar .stat { display: flex; align-items: center; gap: 4px; }
+  .toolbar .stat .dot {
+    width: 10px; height: 10px; border-radius: 50%; display: inline-block;
+  }
+  .dot-correct2  { background: var(--color-correct2); }
+  .dot-correct   { background: var(--color-correct); }
+  .dot-incorrect { background: var(--color-incorrect); }
+  .dot-unclear   { background: var(--color-unclear); }
+  .dot-pending   { background: var(--color-unreviewed); }
+  .toolbar .btn-export {
+    margin-left: auto; padding: 8px 20px; border: none; border-radius: 6px;
+    font-size: 14px; font-weight: 600; cursor: pointer; transition: 0.2s;
+  }
+  .btn-export.ready { background: #27ae60; color: #fff; }
+  .btn-export.ready:hover { background: #219a52; }
+  .btn-export.disabled { background: #bdc3c7; color: #fff; cursor: not-allowed; }
+  .btn-jump {
+    padding: 6px 12px; border: 1px solid #ddd; border-radius: 6px;
+    background: #fff; cursor: pointer; font-size: 13px; transition: 0.2s;
+  }
+  .btn-jump:hover { background: #f0f0f0; }
+
+  /* ===== 内容区 ===== */
+  .container { max-width: 960px; margin: 0 auto; padding: 16px 20px; }
+  .legend {
+    background: #fff; padding: 12px 16px; border-radius: 8px; margin-bottom: 8px;
+    font-size: 13px; color: #666; display: flex; gap: 20px; flex-wrap: wrap;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+  .notice {
+    background: #fdecea; border: 1px solid #e74c3c; border-radius: 8px;
+    padding: 10px 16px; margin-bottom: 12px; font-size: 13px; line-height: 1.7;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+
+  /* ===== 样本卡片 ===== */
+  .sample {
+    background: var(--card-bg); margin: 10px 0; padding: 16px;
+    border-radius: 10px; display: flex; align-items: flex-start; gap: 18px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05); transition: 0.2s;
+    border-left: 4px solid var(--color-unreviewed);
+  }
+  .sample:hover { box-shadow: 0 3px 10px rgba(0,0,0,0.10); }
+  .sample.decided-correct2  { border-left-color: var(--color-correct2); }
+  .sample.decided-correct   { border-left-color: var(--color-correct); }
+  .sample.decided-incorrect { border-left-color: var(--color-incorrect); }
+  .sample.decided-unclear   { border-left-color: var(--color-unclear); }
+  .sample.severity-HIGH    { /* default border handled by .decided-* */ }
+
+  .sample img {
+    width: 200px; height: 200px; object-fit: cover; border-radius: 8px;
+    border: 1px solid #eee; flex-shrink: 0; background: #fafafa;
+  }
+  .sample .img-placeholder {
+    width: 200px; height: 200px; border-radius: 8px; flex-shrink: 0;
+    background: #eee; display: flex; align-items: center; justify-content: center;
+    color: #999; font-size: 14px;
+  }
+
+  .sample .info { flex: 1; min-width: 0; }
+  .sample .info .row {
+    display: flex; align-items: baseline; gap: 8px; padding: 3px 0;
+    font-size: 14px; line-height: 1.6;
+  }
+  .sample .info .row .key { color: #888; min-width: 80px; font-size: 12px; }
+  .sample .info .row .val { font-weight: 500; }
+  .sample .info .orig-label { color: #2c3e50; font-size: 16px; font-weight: 700; }
+  .sample .info .vlm-label { color: #7f8c8d; font-size: 14px; }
+  .sample .info .gap-high { color: #e74c3c; font-weight: 700; }
+  .sample .info .gap-med  { color: #f39c12; font-weight: 600; }
+  .sample .info .gap-low  { color: #3498db; }
+
+  /* ===== 判定按钮组 ===== */
+  .decision-group {
+    display: flex; flex-direction: column; gap: 5px; flex-shrink: 0;
+    min-width: 150px; align-items: stretch;
+  }
+  .decision-group .btn {
+    padding: 7px 12px; border: 2px solid #e0e0e0; border-radius: 6px;
+    background: #fff; cursor: pointer; font-size: 13px; font-weight: 500;
+    transition: all 0.15s; text-align: center; user-select: none;
+  }
+  .decision-group .btn:hover { border-color: #aaa; }
+  .decision-group .btn.selected { color: #fff; font-weight: 700; }
+  .btn-correct2.selected  { background: var(--color-correct2); border-color: var(--color-correct2); }
+  .btn-correct.selected   { background: var(--color-correct);   border-color: var(--color-correct); }
+  .btn-incorrect.selected { background: var(--color-incorrect); border-color: var(--color-incorrect); }
+  .btn-unclear.selected   { background: var(--color-unclear);   border-color: var(--color-unclear); }
+
+
+  /* ===== Toast 提示 ===== */
+  .toast {
+    position: fixed; top: 80px; left: 50%; transform: translateX(-50%);
+    background: #2c3e50; color: #fff; padding: 10px 24px; border-radius: 8px;
+    font-size: 14px; z-index: 200; opacity: 0; transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+
+  /* ===== 键盘快捷键提示 ===== */
+  .shortcuts { font-size: 12px; color: #aaa; margin-top: 2px; }
+
+  @media (max-width: 700px) {
+    .sample { flex-direction: column; }
+    .decision-group { flex-direction: row; min-width: auto; }
+    .toolbar { flex-direction: column; align-items: flex-start; gap: 8px; }
+    .toolbar .btn-export { margin-left: 0; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<!-- 顶部工具栏 -->
+<div class="toolbar">
+  <h1>标签噪声审核</h1>
+  <div class="stats">
+    <div class="stat"><span class="dot dot-correct2"></span> CORRECT*2: <strong id="cnt-correct2">0</strong></div>
+    <div class="stat"><span class="dot dot-correct"></span> CORRECT: <strong id="cnt-correct">0</strong></div>
+    <div class="stat"><span class="dot dot-incorrect"></span> INCORRECT: <strong id="cnt-incorrect">0</strong></div>
+    <div class="stat"><span class="dot dot-unclear"></span> UNCLEAR: <strong id="cnt-unclear">0</strong></div>
+    <div class="stat"><span class="dot dot-pending"></span> 待审核: <strong id="cnt-pending">200</strong></div>
+  </div>
+  <button class="btn-export disabled" id="btn-export" disabled onclick="exportCSV()">
+    导出 CSV
+  </button>
+</div>
+
+<div class="container">
+  <div class="legend">
+    <span><strong>键盘快捷键：</strong> <strong>1</strong>=CORRECT*2 <strong>2</strong>=CORRECT <strong>3</strong>=INCORRECT <strong>4</strong>=UNCLEAR <strong>J</strong>=跳转到第一个未审核</span>
+  </div>
+  <div class="notice">
+    <strong>判定指南：</strong><br>
+    <span style="color:#c0392b;"><strong>CORRECT*2</strong> = 模型质疑正确，且 CLIP 建议标签也正确 —— 这是<strong>标签噪声</strong>（最强信号）</span><br>
+    <strong>CORRECT</strong> = 模型质疑正确，但 CLIP 建议标签错误 —— 标签确实有问题，但 CLIP 没给出正确修正<br>
+    <strong>INCORRECT</strong> = 模型质疑错误 —— 原始标签没问题（假警报）<br>
+    <strong>UNCLEAR</strong> = 无法判断
+  </div>
+  <div id="samples-container"></div>
+</div>
+
+<script>
+// ===== 样本数据 =====
+const SAMPLES = [{"idx": 0, "img": "images/n03633091_14776.JPEG", "filename": "n03633091_14776.JPEG", "orig_label": "ladle", "orig_label_zh": "长柄勺", "vlm_label": "chocolate sauce", "vlm_label_zh": "巧克力酱", "vlm_score": 0.9999939203262328, "orig_score": 9.350159757559596e-07, "gap": 0.9999929853102572, "severity": "HIGH", "orig_label_idx": 618}, {"idx": 1, "img": "images/n01797886_8017.JPEG", "filename": "n01797886_8017.JPEG", "orig_label": "ruffed grouse", "orig_label_zh": "披肩松鸡", "vlm_label": "ptarmigan", "vlm_label_zh": "雷鸟", "vlm_score": 0.9999912977218628, "orig_score": 1.510832881024271e-08, "gap": 0.999991282613534, "severity": "HIGH", "orig_label_idx": 82}, {"idx": 2, "img": "images/n03976657_3270.JPEG", "filename": "n03976657_3270.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "maypole", "vlm_label_zh": "五月柱", "vlm_score": 0.9999868869781494, "orig_score": 1.930748965150997e-07, "gap": 0.9999866939032528, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 3, "img": "images/n04152593_560.JPEG", "filename": "n04152593_560.JPEG", "orig_label": "screen", "orig_label_zh": "屏幕", "vlm_label": "oscilloscope", "vlm_label_zh": "示波器", "vlm_score": 0.999987006187439, "orig_score": 5.966440994598088e-07, "gap": 0.9999864095433396, "severity": "HIGH", "orig_label_idx": 782}, {"idx": 4, "img": "images/n07716358_19055.JPEG", "filename": "n07716358_19055.JPEG", "orig_label": "zucchini", "orig_label_zh": "西葫芦", "vlm_label": "seat belt", "vlm_label_zh": "安全带", "vlm_score": 0.9999868869781494, "orig_score": 1.3891188928027989e-06, "gap": 0.9999854978592566, "severity": "HIGH", "orig_label_idx": 939}, {"idx": 5, "img": "images/n04074963_10424.JPEG", "filename": "n04074963_10424.JPEG", "orig_label": "remote control", "orig_label_zh": "遥控器", "vlm_label": "iPod", "vlm_label_zh": "iPod", "vlm_score": 0.9999804496765136, "orig_score": 8.978176424534469e-08, "gap": 0.9999803598947494, "severity": "HIGH", "orig_label_idx": 761}, {"idx": 6, "img": "images/n07590611_16979.JPEG", "filename": "n07590611_16979.JPEG", "orig_label": "hot pot", "orig_label_zh": "火锅", "vlm_label": "Crock Pot", "vlm_label_zh": "慢炖锅", "vlm_score": 0.9999759197235109, "orig_score": 9.82904424517983e-08, "gap": 0.9999758214330684, "severity": "HIGH", "orig_label_idx": 926}, {"idx": 7, "img": "images/n07590611_4272.JPEG", "filename": "n07590611_4272.JPEG", "orig_label": "hot pot", "orig_label_zh": "火锅", "vlm_label": "Crock Pot", "vlm_label_zh": "慢炖锅", "vlm_score": 0.9999679327011108, "orig_score": 9.711161510495003e-07, "gap": 0.9999669615849598, "severity": "HIGH", "orig_label_idx": 926}, {"idx": 8, "img": "images/n03532672_36873.JPEG", "filename": "n03532672_36873.JPEG", "orig_label": "hook", "orig_label_zh": "钩子", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.9999667406082152, "orig_score": 9.893660890547551e-11, "gap": 0.9999667405092788, "severity": "HIGH", "orig_label_idx": 600}, {"idx": 9, "img": "images/n04146614_18055.JPEG", "filename": "n04146614_18055.JPEG", "orig_label": "school bus", "orig_label_zh": "校车", "vlm_label": "cab", "vlm_label_zh": "出租车", "vlm_score": 0.9999657869338988, "orig_score": 1.330952954958775e-06, "gap": 0.999964455980944, "severity": "HIGH", "orig_label_idx": 779}, {"idx": 10, "img": "images/n03461385_44591.JPEG", "filename": "n03461385_44591.JPEG", "orig_label": "grocery store", "orig_label_zh": "杂货店", "vlm_label": "bell pepper", "vlm_label_zh": "甜椒", "vlm_score": 0.999963402748108, "orig_score": 7.851593295526982e-07, "gap": 0.9999626175887784, "severity": "HIGH", "orig_label_idx": 582}, {"idx": 11, "img": "images/n03825788_113513.JPEG", "filename": "n03825788_113513.JPEG", "orig_label": "nipple", "orig_label_zh": "奶嘴", "vlm_label": "medicine chest", "vlm_label_zh": "药柜", "vlm_score": 0.9999624490737916, "orig_score": 3.363331280148429e-10, "gap": 0.9999624487374584, "severity": "HIGH", "orig_label_idx": 680}, {"idx": 12, "img": "images/n03903868_62203.JPEG", "filename": "n03903868_62203.JPEG", "orig_label": "pedestal", "orig_label_zh": "底座", "vlm_label": "triumphal arch", "vlm_label_zh": "凯旋门", "vlm_score": 0.999958872795105, "orig_score": 2.921153736679116e-07, "gap": 0.9999585806797312, "severity": "HIGH", "orig_label_idx": 708}, {"idx": 13, "img": "images/n03937543_4497.JPEG", "filename": "n03937543_4497.JPEG", "orig_label": "pill bottle", "orig_label_zh": "药瓶", "vlm_label": "medicine chest", "vlm_label_zh": "药柜", "vlm_score": 0.9999624490737916, "orig_score": 4.822696610062849e-06, "gap": 0.9999576263771814, "severity": "HIGH", "orig_label_idx": 720}, {"idx": 14, "img": "images/n04542943_10193.JPEG", "filename": "n04542943_10193.JPEG", "orig_label": "waffle iron", "orig_label_zh": "华夫饼机", "vlm_label": "toaster", "vlm_label_zh": "烤面包机", "vlm_score": 0.9999561309814452, "orig_score": 2.4530811515433015e-07, "gap": 0.9999558856733302, "severity": "HIGH", "orig_label_idx": 891}, {"idx": 15, "img": "images/n04116512_24898.JPEG", "filename": "n04116512_24898.JPEG", "orig_label": "rubber eraser", "orig_label_zh": "橡皮擦", "vlm_label": "iPod", "vlm_label_zh": "iPod", "vlm_score": 0.999951958656311, "orig_score": 3.1604074024471636e-08, "gap": 0.999951927052237, "severity": "HIGH", "orig_label_idx": 767}, {"idx": 16, "img": "images/n02795169_58463.JPEG", "filename": "n02795169_58463.JPEG", "orig_label": "barrel", "orig_label_zh": "桶", "vlm_label": "rain barrel", "vlm_label_zh": "雨水桶", "vlm_score": 0.9999542236328124, "orig_score": 2.700197910598945e-06, "gap": 0.999951523434902, "severity": "HIGH", "orig_label_idx": 427}, {"idx": 17, "img": "images/n02795169_32729.JPEG", "filename": "n02795169_32729.JPEG", "orig_label": "barrel", "orig_label_zh": "桶", "vlm_label": "rain barrel", "vlm_label_zh": "雨水桶", "vlm_score": 0.9999592304229736, "orig_score": 8.3512231867644e-06, "gap": 0.9999508791997868, "severity": "HIGH", "orig_label_idx": 427}, {"idx": 18, "img": "images/n03786901_10564.JPEG", "filename": "n03786901_10564.JPEG", "orig_label": "mortar", "orig_label_zh": "研钵", "vlm_label": "guacamole", "vlm_label_zh": "鳄梨酱", "vlm_score": 0.999950647354126, "orig_score": 1.937887006420169e-08, "gap": 0.999950627975256, "severity": "HIGH", "orig_label_idx": 666}, {"idx": 19, "img": "images/n04041544_21385.JPEG", "filename": "n04041544_21385.JPEG", "orig_label": "radio", "orig_label_zh": "收音机", "vlm_label": "iPod", "vlm_label_zh": "iPod", "vlm_score": 0.9999496936798096, "orig_score": 2.1447181097755674e-06, "gap": 0.9999475489616998, "severity": "HIGH", "orig_label_idx": 754}, {"idx": 20, "img": "images/n01601694_3843.JPEG", "filename": "n01601694_3843.JPEG", "orig_label": "water ouzel", "orig_label_zh": "河乌", "vlm_label": "junco", "vlm_label_zh": "灯草雀", "vlm_score": 0.999953031539917, "orig_score": 6.931119969522115e-06, "gap": 0.9999461004199476, "severity": "HIGH", "orig_label_idx": 20}, {"idx": 21, "img": "images/n04152593_3203.JPEG", "filename": "n04152593_3203.JPEG", "orig_label": "screen", "orig_label_zh": "屏幕", "vlm_label": "oscilloscope", "vlm_label_zh": "示波器", "vlm_score": 0.9999507665634156, "orig_score": 5.466143193189055e-06, "gap": 0.9999453004202224, "severity": "HIGH", "orig_label_idx": 782}, {"idx": 22, "img": "images/n03124043_11378.JPEG", "filename": "n03124043_11378.JPEG", "orig_label": "cowboy boot", "orig_label_zh": "牛仔靴", "vlm_label": "miniskirt", "vlm_label_zh": "迷你裙", "vlm_score": 0.9999430179595948, "orig_score": 1.0859970700494161e-08, "gap": 0.999943007099624, "severity": "HIGH", "orig_label_idx": 514}, {"idx": 23, "img": "images/n04111531_19438.JPEG", "filename": "n04111531_19438.JPEG", "orig_label": "rotisserie", "orig_label_zh": "电烤架", "vlm_label": "microwave", "vlm_label_zh": "微波炉", "vlm_score": 0.9999436140060424, "orig_score": 1.7212723832926713e-06, "gap": 0.9999418927336592, "severity": "HIGH", "orig_label_idx": 766}, {"idx": 24, "img": "images/n07590611_9464.JPEG", "filename": "n07590611_9464.JPEG", "orig_label": "hot pot", "orig_label_zh": "火锅", "vlm_label": "Crock Pot", "vlm_label_zh": "慢炖锅", "vlm_score": 0.9999403953552246, "orig_score": 2.7831481475004693e-06, "gap": 0.9999376122070772, "severity": "HIGH", "orig_label_idx": 926}, {"idx": 25, "img": "images/n03017168_64036.JPEG", "filename": "n03017168_64036.JPEG", "orig_label": "chime", "orig_label_zh": "编钟", "vlm_label": "gong", "vlm_label_zh": "锣", "vlm_score": 0.9999409914016724, "orig_score": 6.251490503927926e-06, "gap": 0.9999347399111684, "severity": "HIGH", "orig_label_idx": 494}, {"idx": 26, "img": "images/n04350905_82974.JPEG", "filename": "n04350905_82974.JPEG", "orig_label": "suit", "orig_label_zh": "西装", "vlm_label": "abaya", "vlm_label_zh": "阿拉伯长袍", "vlm_score": 0.9999334812164308, "orig_score": 2.0009454146929784e-06, "gap": 0.999931480271016, "severity": "HIGH", "orig_label_idx": 834}, {"idx": 27, "img": "images/n02795169_6696.JPEG", "filename": "n02795169_6696.JPEG", "orig_label": "barrel", "orig_label_zh": "桶", "vlm_label": "rain barrel", "vlm_label_zh": "雨水桶", "vlm_score": 0.9999440908432008, "orig_score": 1.2671705917455256e-05, "gap": 0.9999314191372832, "severity": "HIGH", "orig_label_idx": 427}, {"idx": 28, "img": "images/n03126707_13097.JPEG", "filename": "n03126707_13097.JPEG", "orig_label": "crane", "orig_label_zh": "鹤", "vlm_label": "gondola", "vlm_label_zh": "贡多拉", "vlm_score": 0.9999332427978516, "orig_score": 2.203711119364016e-06, "gap": 0.9999310390867322, "severity": "HIGH", "orig_label_idx": 517}, {"idx": 29, "img": "images/n03976657_22203.JPEG", "filename": "n03976657_22203.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9999350309371948, "orig_score": 5.353856067813467e-06, "gap": 0.999929677081127, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 30, "img": "images/n01514668_16140.JPEG", "filename": "n01514668_16140.JPEG", "orig_label": "cock", "orig_label_zh": "公鸡", "vlm_label": "black grouse", "vlm_label_zh": "黑琴鸡", "vlm_score": 0.9999288320541382, "orig_score": 6.275914188336174e-07, "gap": 0.9999282044627192, "severity": "HIGH", "orig_label_idx": 7}, {"idx": 31, "img": "images/n04596742_31552.JPEG", "filename": "n04596742_31552.JPEG", "orig_label": "wok", "orig_label_zh": "炒锅", "vlm_label": "hot pot", "vlm_label_zh": "火锅", "vlm_score": 0.9999401569366456, "orig_score": 1.748100112308748e-05, "gap": 0.9999226759355224, "severity": "HIGH", "orig_label_idx": 909}, {"idx": 32, "img": "images/n03857828_36162.JPEG", "filename": "n03857828_36162.JPEG", "orig_label": "oscilloscope", "orig_label_zh": "示波器", "vlm_label": "iPod", "vlm_label_zh": "iPod", "vlm_score": 0.999922513961792, "orig_score": 2.374923813164287e-09, "gap": 0.9999225115868682, "severity": "HIGH", "orig_label_idx": 688}, {"idx": 33, "img": "images/n07711569_3821.JPEG", "filename": "n07711569_3821.JPEG", "orig_label": "mashed potato", "orig_label_zh": "土豆泥", "vlm_label": "meat loaf", "vlm_label_zh": "肉饼", "vlm_score": 0.999936819076538, "orig_score": 2.0243156541255303e-05, "gap": 0.9999165759199968, "severity": "HIGH", "orig_label_idx": 935}, {"idx": 34, "img": "images/n12144580_635.JPEG", "filename": "n12144580_635.JPEG", "orig_label": "corn", "orig_label_zh": "玉米", "vlm_label": "beach wagon", "vlm_label_zh": "沙滩车", "vlm_score": 0.999914526939392, "orig_score": 2.57926906499506e-08, "gap": 0.9999145011467014, "severity": "HIGH", "orig_label_idx": 987}, {"idx": 35, "img": "images/n04548280_3128.JPEG", "filename": "n04548280_3128.JPEG", "orig_label": "wall clock", "orig_label_zh": "挂钟", "vlm_label": "patio", "vlm_label_zh": "庭院", "vlm_score": 0.9999121427536012, "orig_score": 1.3101444373830873e-08, "gap": 0.9999121296521568, "severity": "HIGH", "orig_label_idx": 892}, {"idx": 36, "img": "images/n03976657_752.JPEG", "filename": "n03976657_752.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.999945878982544, "orig_score": 3.8688132917741314e-05, "gap": 0.9999071908496262, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 37, "img": "images/n03259280_5755.JPEG", "filename": "n03259280_5755.JPEG", "orig_label": "Dutch oven", "orig_label_zh": "荷兰锅", "vlm_label": "Crock Pot", "vlm_label_zh": "慢炖锅", "vlm_score": 0.9999436140060424, "orig_score": 3.6503006413113326e-05, "gap": 0.9999071109996294, "severity": "HIGH", "orig_label_idx": 544}, {"idx": 38, "img": "images/n13133613_16285.JPEG", "filename": "n13133613_16285.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9999139308929444, "orig_score": 6.846548785688356e-06, "gap": 0.9999070843441586, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 39, "img": "images/n03017168_5769.JPEG", "filename": "n03017168_5769.JPEG", "orig_label": "chime", "orig_label_zh": "编钟", "vlm_label": "gong", "vlm_label_zh": "锣", "vlm_score": 0.99992835521698, "orig_score": 2.324405068065971e-05, "gap": 0.9999051111662992, "severity": "HIGH", "orig_label_idx": 494}, {"idx": 40, "img": "images/n03388043_10892.JPEG", "filename": "n03388043_10892.JPEG", "orig_label": "fountain", "orig_label_zh": "喷泉", "vlm_label": "geyser", "vlm_label_zh": "间歇泉", "vlm_score": 0.9999430179595948, "orig_score": 3.937574729206972e-05, "gap": 0.9999036422123028, "severity": "HIGH", "orig_label_idx": 562}, {"idx": 41, "img": "images/n03041632_75433.JPEG", "filename": "n03041632_75433.JPEG", "orig_label": "cleaver", "orig_label_zh": "砍刀", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.999902606010437, "orig_score": 2.9629854125801103e-10, "gap": 0.9999026057141384, "severity": "HIGH", "orig_label_idx": 499}, {"idx": 42, "img": "images/n02233338_27065.JPEG", "filename": "n02233338_27065.JPEG", "orig_label": "cockroach", "orig_label_zh": "蟑螂", "vlm_label": "goldfish", "vlm_label_zh": "金鱼", "vlm_score": 0.9999011754989624, "orig_score": 1.4728398411989474e-07, "gap": 0.9999010282149784, "severity": "HIGH", "orig_label_idx": 314}, {"idx": 43, "img": "images/n03126707_2198.JPEG", "filename": "n03126707_2198.JPEG", "orig_label": "crane", "orig_label_zh": "鹤", "vlm_label": "forklift", "vlm_label_zh": "叉车", "vlm_score": 0.9999045133590698, "orig_score": 4.71208113594912e-06, "gap": 0.999899801277934, "severity": "HIGH", "orig_label_idx": 517}, {"idx": 44, "img": "images/n07745940_12472.JPEG", "filename": "n07745940_12472.JPEG", "orig_label": "strawberry", "orig_label_zh": "草莓", "vlm_label": "trifle", "vlm_label_zh": "松糕", "vlm_score": 0.9999067783355712, "orig_score": 8.206543498090468e-06, "gap": 0.9998985717920732, "severity": "HIGH", "orig_label_idx": 949}, {"idx": 45, "img": "images/n07711569_2979.JPEG", "filename": "n07711569_2979.JPEG", "orig_label": "mashed potato", "orig_label_zh": "土豆泥", "vlm_label": "meat loaf", "vlm_label_zh": "肉饼", "vlm_score": 0.9998985528945924, "orig_score": 1.599853362677095e-06, "gap": 0.9998969530412296, "severity": "HIGH", "orig_label_idx": 935}, {"idx": 46, "img": "images/n03016953_14247.JPEG", "filename": "n03016953_14247.JPEG", "orig_label": "chiffonier", "orig_label_zh": "梳妆柜", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9998950958251952, "orig_score": 2.464749684349954e-07, "gap": 0.9998948493502268, "severity": "HIGH", "orig_label_idx": 493}, {"idx": 47, "img": "images/n03216828_918.JPEG", "filename": "n03216828_918.JPEG", "orig_label": "dock", "orig_label_zh": "码头", "vlm_label": "gondola", "vlm_label_zh": "贡多拉", "vlm_score": 0.99989652633667, "orig_score": 3.055710976695991e-06, "gap": 0.9998934706256932, "severity": "HIGH", "orig_label_idx": 536}, {"idx": 48, "img": "images/n04525038_8625.JPEG", "filename": "n04525038_8625.JPEG", "orig_label": "velvet", "orig_label_zh": "天鹅绒", "vlm_label": "trench coat", "vlm_label_zh": "风衣", "vlm_score": 0.9998923540115356, "orig_score": 1.3970541203889295e-06, "gap": 0.9998909569574151, "severity": "HIGH", "orig_label_idx": 885}, {"idx": 49, "img": "images/n04328186_11920.JPEG", "filename": "n04328186_11920.JPEG", "orig_label": "stopwatch", "orig_label_zh": "秒表", "vlm_label": "digital watch", "vlm_label_zh": "电子表", "vlm_score": 0.9998929500579834, "orig_score": 3.676146889119991e-06, "gap": 0.9998892739110944, "severity": "HIGH", "orig_label_idx": 826}, {"idx": 50, "img": "images/n03623198_10756.JPEG", "filename": "n03623198_10756.JPEG", "orig_label": "knee pad", "orig_label_zh": "护膝", "vlm_label": "pajama", "vlm_label_zh": "睡衣", "vlm_score": 0.9998886585235596, "orig_score": 2.866813701984938e-07, "gap": 0.9998883718421894, "severity": "HIGH", "orig_label_idx": 615}, {"idx": 51, "img": "images/n07715103_13575.JPEG", "filename": "n07715103_13575.JPEG", "orig_label": "cauliflower", "orig_label_zh": "花椰菜", "vlm_label": "mashed potato", "vlm_label_zh": "土豆泥", "vlm_score": 0.9999090433120728, "orig_score": 2.0948438759660348e-05, "gap": 0.9998880948733132, "severity": "HIGH", "orig_label_idx": 938}, {"idx": 52, "img": "images/n02769748_40028.JPEG", "filename": "n02769748_40028.JPEG", "orig_label": "backpack", "orig_label_zh": "背包", "vlm_label": "purse", "vlm_label_zh": "钱包", "vlm_score": 0.9998905658721924, "orig_score": 2.494097998351208e-06, "gap": 0.999888071774194, "severity": "HIGH", "orig_label_idx": 414}, {"idx": 53, "img": "images/n07583066_716.JPEG", "filename": "n07583066_716.JPEG", "orig_label": "guacamole", "orig_label_zh": "鳄梨酱", "vlm_label": "burrito", "vlm_label_zh": "墨西哥卷饼", "vlm_score": 0.9998904466629028, "orig_score": 3.5769871828961186e-06, "gap": 0.99988686967572, "severity": "HIGH", "orig_label_idx": 924}, {"idx": 54, "img": "images/n03017168_49199.JPEG", "filename": "n03017168_49199.JPEG", "orig_label": "chime", "orig_label_zh": "编钟", "vlm_label": "gong", "vlm_label_zh": "锣", "vlm_score": 0.999891996383667, "orig_score": 5.6391536418232135e-06, "gap": 0.9998863572300252, "severity": "HIGH", "orig_label_idx": 494}, {"idx": 55, "img": "images/n01807496_3393.JPEG", "filename": "n01807496_3393.JPEG", "orig_label": "partridge", "orig_label_zh": "鹧鸪", "vlm_label": "ptarmigan", "vlm_label_zh": "雷鸟", "vlm_score": 0.9998862743377686, "orig_score": 1.9882425306150253e-07, "gap": 0.9998860755135156, "severity": "HIGH", "orig_label_idx": 86}, {"idx": 56, "img": "images/n02066245_10948.JPEG", "filename": "n02066245_10948.JPEG", "orig_label": "grey whale", "orig_label_zh": "灰鲸", "vlm_label": "killer whale", "vlm_label_zh": "虎鲸", "vlm_score": 0.9999117851257324, "orig_score": 2.683895399968605e-05, "gap": 0.9998849461717328, "severity": "HIGH", "orig_label_idx": 147}, {"idx": 57, "img": "images/n01530575_5349.JPEG", "filename": "n01530575_5349.JPEG", "orig_label": "brambling", "orig_label_zh": "燕雀", "vlm_label": "house finch", "vlm_label_zh": "家朱雀", "vlm_score": 0.9998862743377686, "orig_score": 2.77551271210541e-06, "gap": 0.9998834988250564, "severity": "HIGH", "orig_label_idx": 10}, {"idx": 58, "img": "images/n02999410_7577.JPEG", "filename": "n02999410_7577.JPEG", "orig_label": "chain", "orig_label_zh": "链条", "vlm_label": "swing", "vlm_label_zh": "秋千", "vlm_score": 0.9999020099639891, "orig_score": 2.335168574063573e-05, "gap": 0.9998786582782486, "severity": "HIGH", "orig_label_idx": 488}, {"idx": 59, "img": "images/n03529860_13417.JPEG", "filename": "n03529860_13417.JPEG", "orig_label": "home theater", "orig_label_zh": "家庭影院", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9999241828918456, "orig_score": 4.762622484122403e-05, "gap": 0.9998765566670044, "severity": "HIGH", "orig_label_idx": 598}, {"idx": 60, "img": "images/n03028079_41342.JPEG", "filename": "n03028079_41342.JPEG", "orig_label": "church", "orig_label_zh": "教堂", "vlm_label": "dome", "vlm_label_zh": "圆顶", "vlm_score": 0.9998918771743774, "orig_score": 1.809178138501011e-05, "gap": 0.9998737853929924, "severity": "HIGH", "orig_label_idx": 497}, {"idx": 61, "img": "images/n02088364_3504.JPEG", "filename": "n02088364_3504.JPEG", "orig_label": "beagle", "orig_label_zh": "比格犬", "vlm_label": "car mirror", "vlm_label_zh": "后视镜", "vlm_score": 0.9998713731765748, "orig_score": 2.575059738774144e-07, "gap": 0.9998711156706008, "severity": "HIGH", "orig_label_idx": 162}, {"idx": 62, "img": "images/n03532672_10758.JPEG", "filename": "n03532672_10758.JPEG", "orig_label": "hook", "orig_label_zh": "钩子", "vlm_label": "can opener", "vlm_label_zh": "开罐器", "vlm_score": 0.999880313873291, "orig_score": 1.5917410564725287e-05, "gap": 0.9998643964627264, "severity": "HIGH", "orig_label_idx": 600}, {"idx": 63, "img": "images/n03047690_10747.JPEG", "filename": "n03047690_10747.JPEG", "orig_label": "clog", "orig_label_zh": "木屐", "vlm_label": "sandal", "vlm_label_zh": "凉鞋", "vlm_score": 0.9998660087585448, "orig_score": 4.171924956608564e-06, "gap": 0.9998618368335884, "severity": "HIGH", "orig_label_idx": 502}, {"idx": 64, "img": "images/n02281787_528.JPEG", "filename": "n02281787_528.JPEG", "orig_label": "lycaenid", "orig_label_zh": "灰蝶", "vlm_label": "greenhouse", "vlm_label_zh": "温室", "vlm_score": 0.99985933303833, "orig_score": 5.154923883310403e-07, "gap": 0.9998588175459416, "severity": "HIGH", "orig_label_idx": 326}, {"idx": 65, "img": "images/n03976657_23097.JPEG", "filename": "n03976657_23097.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9999017715454102, "orig_score": 4.585643910104409e-05, "gap": 0.9998559151063092, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 66, "img": "images/n13133613_53486.JPEG", "filename": "n13133613_53486.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9998605251312256, "orig_score": 6.5487292886246e-06, "gap": 0.999853976401937, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 67, "img": "images/n03461385_51148.JPEG", "filename": "n03461385_51148.JPEG", "orig_label": "grocery store", "orig_label_zh": "杂货店", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.9998565912246704, "orig_score": 5.294943093758775e-06, "gap": 0.9998512962815768, "severity": "HIGH", "orig_label_idx": 582}, {"idx": 68, "img": "images/n01776313_8197.JPEG", "filename": "n01776313_8197.JPEG", "orig_label": "tick", "orig_label_zh": "蜱虫", "vlm_label": "nipple", "vlm_label_zh": "奶嘴", "vlm_score": 0.999853491783142, "orig_score": 2.7611285986495204e-06, "gap": 0.9998507306545434, "severity": "HIGH", "orig_label_idx": 78}, {"idx": 69, "img": "images/n04152593_16515.JPEG", "filename": "n04152593_16515.JPEG", "orig_label": "screen", "orig_label_zh": "屏幕", "vlm_label": "oscilloscope", "vlm_label_zh": "示波器", "vlm_score": 0.9998608827590942, "orig_score": 1.029093618853949e-05, "gap": 0.9998505918229056, "severity": "HIGH", "orig_label_idx": 782}, {"idx": 70, "img": "images/n03976657_25430.JPEG", "filename": "n03976657_25430.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9998660087585448, "orig_score": 2.477987618476618e-05, "gap": 0.9998412288823602, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 71, "img": "images/n01530575_746.JPEG", "filename": "n01530575_746.JPEG", "orig_label": "brambling", "orig_label_zh": "燕雀", "vlm_label": "house finch", "vlm_label_zh": "家朱雀", "vlm_score": 0.9998406171798706, "orig_score": 8.783484162222521e-08, "gap": 0.999840529345029, "severity": "HIGH", "orig_label_idx": 10}, {"idx": 72, "img": "images/n02783161_17657.JPEG", "filename": "n02783161_17657.JPEG", "orig_label": "ballpoint", "orig_label_zh": "圆珠笔", "vlm_label": "pencil box", "vlm_label_zh": "铅笔盒", "vlm_score": 0.999854564666748, "orig_score": 2.128788582922425e-05, "gap": 0.9998332767809188, "severity": "HIGH", "orig_label_idx": 418}, {"idx": 73, "img": "images/n03916031_33027.JPEG", "filename": "n03916031_33027.JPEG", "orig_label": "perfume", "orig_label_zh": "香水", "vlm_label": "lipstick", "vlm_label_zh": "口红", "vlm_score": 0.9998613595962524, "orig_score": 3.482722240732983e-05, "gap": 0.9998265323738452, "severity": "HIGH", "orig_label_idx": 711}, {"idx": 74, "img": "images/n02910353_10032.JPEG", "filename": "n02910353_10032.JPEG", "orig_label": "buckle", "orig_label_zh": "搭扣", "vlm_label": "purse", "vlm_label_zh": "钱包", "vlm_score": 0.9998286962509156, "orig_score": 3.3563521810719976e-06, "gap": 0.9998253398987345, "severity": "HIGH", "orig_label_idx": 464}, {"idx": 75, "img": "images/n03724870_3131.JPEG", "filename": "n03724870_3131.JPEG", "orig_label": "mask", "orig_label_zh": "面具", "vlm_label": "ski mask", "vlm_label_zh": "滑雪面罩", "vlm_score": 0.9998776912689208, "orig_score": 5.39811335329432e-05, "gap": 0.999823710135388, "severity": "HIGH", "orig_label_idx": 643}, {"idx": 76, "img": "images/n04599235_1383.JPEG", "filename": "n04599235_1383.JPEG", "orig_label": "wool", "orig_label_zh": "羊毛", "vlm_label": "sock", "vlm_label_zh": "袜子", "vlm_score": 0.9998288154602052, "orig_score": 6.441366622311762e-06, "gap": 0.9998223740935828, "severity": "HIGH", "orig_label_idx": 911}, {"idx": 77, "img": "images/n13133613_32925.JPEG", "filename": "n13133613_32925.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9998266100883484, "orig_score": 4.6641630433441605e-06, "gap": 0.999821945925305, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 78, "img": "images/n03825788_6913.JPEG", "filename": "n03825788_6913.JPEG", "orig_label": "nipple", "orig_label_zh": "奶嘴", "vlm_label": "perfume", "vlm_label_zh": "香水", "vlm_score": 0.9998214840888976, "orig_score": 7.167923286033329e-07, "gap": 0.9998207672965692, "severity": "HIGH", "orig_label_idx": 680}, {"idx": 79, "img": "images/n03196217_3340.JPEG", "filename": "n03196217_3340.JPEG", "orig_label": "digital clock", "orig_label_zh": "数字钟", "vlm_label": "digital watch", "vlm_label_zh": "电子表", "vlm_score": 0.9998511075973512, "orig_score": 3.368524630786851e-05, "gap": 0.9998174223510432, "severity": "HIGH", "orig_label_idx": 530}, {"idx": 80, "img": "images/n07718472_34009.JPEG", "filename": "n07718472_34009.JPEG", "orig_label": "cucumber", "orig_label_zh": "黄瓜", "vlm_label": "bell pepper", "vlm_label_zh": "甜椒", "vlm_score": 0.9998162388801576, "orig_score": 3.782557996601099e-06, "gap": 0.9998124563221608, "severity": "HIGH", "orig_label_idx": 943}, {"idx": 81, "img": "images/n02066245_3296.JPEG", "filename": "n02066245_3296.JPEG", "orig_label": "grey whale", "orig_label_zh": "灰鲸", "vlm_label": "killer whale", "vlm_label_zh": "虎鲸", "vlm_score": 0.9998127818107604, "orig_score": 1.0885136362048796e-05, "gap": 0.9998018966743984, "severity": "HIGH", "orig_label_idx": 147}, {"idx": 82, "img": "images/n03133878_8892.JPEG", "filename": "n03133878_8892.JPEG", "orig_label": "Crock Pot", "orig_label_zh": "慢炖锅", "vlm_label": "mashed potato", "vlm_label_zh": "土豆泥", "vlm_score": 0.9997994303703308, "orig_score": 3.268778300480335e-06, "gap": 0.9997961615920304, "severity": "HIGH", "orig_label_idx": 521}, {"idx": 83, "img": "images/n04118776_46673.JPEG", "filename": "n04118776_46673.JPEG", "orig_label": "rule", "orig_label_zh": "尺子", "vlm_label": "pencil box", "vlm_label_zh": "铅笔盒", "vlm_score": 0.9997960925102234, "orig_score": 1.4996687980328718e-07, "gap": 0.9997959425433436, "severity": "HIGH", "orig_label_idx": 769}, {"idx": 84, "img": "images/n03871628_24372.JPEG", "filename": "n03871628_24372.JPEG", "orig_label": "packet", "orig_label_zh": "包装袋", "vlm_label": "Granny Smith", "vlm_label_zh": "澳洲青苹果", "vlm_score": 0.9998075366020204, "orig_score": 1.2302409231779166e-05, "gap": 0.9997952341927884, "severity": "HIGH", "orig_label_idx": 692}, {"idx": 85, "img": "images/n13133613_46865.JPEG", "filename": "n13133613_46865.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9998027682304382, "orig_score": 9.972976840799674e-06, "gap": 0.9997927952535974, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 86, "img": "images/n13133613_3477.JPEG", "filename": "n13133613_3477.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9998016953468324, "orig_score": 1.6725194655009545e-05, "gap": 0.9997849701521772, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 87, "img": "images/n02066245_12863.JPEG", "filename": "n02066245_12863.JPEG", "orig_label": "grey whale", "orig_label_zh": "灰鲸", "vlm_label": "killer whale", "vlm_label_zh": "虎鲸", "vlm_score": 0.9997901320457458, "orig_score": 1.2753060218528844e-05, "gap": 0.9997773789855272, "severity": "HIGH", "orig_label_idx": 147}, {"idx": 88, "img": "images/n01664065_7586.JPEG", "filename": "n01664065_7586.JPEG", "orig_label": "loggerhead", "orig_label_zh": "蠵龟", "vlm_label": "leatherback turtle", "vlm_label_zh": "棱皮龟", "vlm_score": 0.999821960926056, "orig_score": 5.302888530422933e-05, "gap": 0.9997689320407516, "severity": "HIGH", "orig_label_idx": 33}, {"idx": 89, "img": "images/n04026417_10263.JPEG", "filename": "n04026417_10263.JPEG", "orig_label": "purse", "orig_label_zh": "钱包", "vlm_label": "wallet", "vlm_label_zh": "钱包", "vlm_score": 0.9998314380645752, "orig_score": 6.377925456035882e-05, "gap": 0.9997676588100148, "severity": "HIGH", "orig_label_idx": 748}, {"idx": 90, "img": "images/n13133613_68868.JPEG", "filename": "n13133613_68868.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9997722506523132, "orig_score": 5.398539997258922e-06, "gap": 0.999766852112316, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 91, "img": "images/n02486261_2877.JPEG", "filename": "n02486261_2877.JPEG", "orig_label": "patas", "orig_label_zh": "赤猴", "vlm_label": "proboscis monkey", "vlm_label_zh": "长鼻猴", "vlm_score": 0.9998537302017212, "orig_score": 8.715174772078171e-05, "gap": 0.9997665784540004, "severity": "HIGH", "orig_label_idx": 371}, {"idx": 92, "img": "images/n04482393_24269.JPEG", "filename": "n04482393_24269.JPEG", "orig_label": "tricycle", "orig_label_zh": "三轮车", "vlm_label": "bicycle-built-for-two", "vlm_label_zh": "双人自行车", "vlm_score": 0.9997926354408264, "orig_score": 2.737099384830799e-05, "gap": 0.999765264446978, "severity": "HIGH", "orig_label_idx": 870}, {"idx": 93, "img": "images/n03017168_41090.JPEG", "filename": "n03017168_41090.JPEG", "orig_label": "chime", "orig_label_zh": "编钟", "vlm_label": "gong", "vlm_label_zh": "锣", "vlm_score": 0.9997652173042296, "orig_score": 6.616625114475028e-07, "gap": 0.9997645556417184, "severity": "HIGH", "orig_label_idx": 494}, {"idx": 94, "img": "images/n03461385_28369.JPEG", "filename": "n03461385_28369.JPEG", "orig_label": "grocery store", "orig_label_zh": "杂货店", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.9997935891151428, "orig_score": 3.0320657970150933e-05, "gap": 0.9997632684571728, "severity": "HIGH", "orig_label_idx": 582}, {"idx": 95, "img": "images/n07836838_766.JPEG", "filename": "n07836838_766.JPEG", "orig_label": "chocolate sauce", "orig_label_zh": "巧克力酱", "vlm_label": "trifle", "vlm_label_zh": "松糕", "vlm_score": 0.9997745156288148, "orig_score": 1.9013345081475563e-05, "gap": 0.9997555022837332, "severity": "HIGH", "orig_label_idx": 960}, {"idx": 96, "img": "images/n09256479_1190.JPEG", "filename": "n09256479_1190.JPEG", "orig_label": "coral reef", "orig_label_zh": "珊瑚礁", "vlm_label": "brain coral", "vlm_label_zh": "脑珊瑚", "vlm_score": 0.9997792840003968, "orig_score": 2.684604623937048e-05, "gap": 0.9997524379541574, "severity": "HIGH", "orig_label_idx": 973}, {"idx": 97, "img": "images/n03724870_10918.JPEG", "filename": "n03724870_10918.JPEG", "orig_label": "mask", "orig_label_zh": "面具", "vlm_label": "ski mask", "vlm_label_zh": "滑雪面罩", "vlm_score": 0.9998452663421632, "orig_score": 9.364751895191148e-05, "gap": 0.9997516188232112, "severity": "HIGH", "orig_label_idx": 643}, {"idx": 98, "img": "images/n07579787_21428.JPEG", "filename": "n07579787_21428.JPEG", "orig_label": "plate", "orig_label_zh": "盘子", "vlm_label": "carbonara", "vlm_label_zh": "培根蛋酱意面", "vlm_score": 0.999822199344635, "orig_score": 7.099110371200368e-05, "gap": 0.999751208240923, "severity": "HIGH", "orig_label_idx": 923}, {"idx": 99, "img": "images/n07583066_9280.JPEG", "filename": "n07583066_9280.JPEG", "orig_label": "guacamole", "orig_label_zh": "鳄梨酱", "vlm_label": "burrito", "vlm_label_zh": "墨西哥卷饼", "vlm_score": 0.9997689127922058, "orig_score": 1.879592309705913e-05, "gap": 0.9997501168691088, "severity": "HIGH", "orig_label_idx": 924}, {"idx": 100, "img": "images/n03976657_24840.JPEG", "filename": "n03976657_24840.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9998400211334229, "orig_score": 9.2364483862184e-05, "gap": 0.9997476566495608, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 101, "img": "images/n04404412_14574.JPEG", "filename": "n04404412_14574.JPEG", "orig_label": "television", "orig_label_zh": "电视", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9997532963752748, "orig_score": 1.128877829614794e-05, "gap": 0.9997420075969784, "severity": "HIGH", "orig_label_idx": 851}, {"idx": 102, "img": "images/n07684084_6170.JPEG", "filename": "n07684084_6170.JPEG", "orig_label": "French loaf", "orig_label_zh": "法棍面包", "vlm_label": "dough", "vlm_label_zh": "面团", "vlm_score": 0.9997770190238952, "orig_score": 3.502412073430605e-05, "gap": 0.999741994903161, "severity": "HIGH", "orig_label_idx": 930}, {"idx": 103, "img": "images/n02017213_1874.JPEG", "filename": "n02017213_1874.JPEG", "orig_label": "European gallinule", "orig_label_zh": "欧洲水鸡", "vlm_label": "red-breasted merganser", "vlm_label_zh": "红胸秋沙鸭", "vlm_score": 0.9997530579566956, "orig_score": 1.1332092981319876e-05, "gap": 0.9997417258637142, "severity": "HIGH", "orig_label_idx": 136}, {"idx": 104, "img": "images/n07730033_3788.JPEG", "filename": "n07730033_3788.JPEG", "orig_label": "cardoon", "orig_label_zh": "刺菜蓟", "vlm_label": "artichoke", "vlm_label_zh": "洋蓟", "vlm_score": 0.9998069405555724, "orig_score": 6.549755926243961e-05, "gap": 0.99974144299631, "severity": "HIGH", "orig_label_idx": 946}, {"idx": 105, "img": "images/n13133613_948.JPEG", "filename": "n13133613_948.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9997451901435852, "orig_score": 6.023503829055699e-06, "gap": 0.999739166639756, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 106, "img": "images/n03777754_8427.JPEG", "filename": "n03777754_8427.JPEG", "orig_label": "modem", "orig_label_zh": "调制解调器", "vlm_label": "projector", "vlm_label_zh": "投影仪", "vlm_score": 0.9997395873069764, "orig_score": 7.066951752676687e-07, "gap": 0.999738880611801, "severity": "HIGH", "orig_label_idx": 662}, {"idx": 107, "img": "images/n02939185_46785.JPEG", "filename": "n02939185_46785.JPEG", "orig_label": "caldron", "orig_label_zh": "大锅", "vlm_label": "hot pot", "vlm_label_zh": "火锅", "vlm_score": 0.99973863363266, "orig_score": 2.252503747968149e-07, "gap": 0.9997384083822852, "severity": "HIGH", "orig_label_idx": 469}, {"idx": 108, "img": "images/n01675722_4598.JPEG", "filename": "n01675722_4598.JPEG", "orig_label": "banded gecko", "orig_label_zh": "带状壁虎", "vlm_label": "Gila monster", "vlm_label_zh": "希拉毒蜥", "vlm_score": 0.999739944934845, "orig_score": 1.7757970454113092e-06, "gap": 0.9997381691377996, "severity": "HIGH", "orig_label_idx": 38}, {"idx": 109, "img": "images/n02951585_1230.JPEG", "filename": "n02951585_1230.JPEG", "orig_label": "can opener", "orig_label_zh": "开罐器", "vlm_label": "corkscrew", "vlm_label_zh": "开瓶器", "vlm_score": 0.99978107213974, "orig_score": 4.702810474555008e-05, "gap": 0.9997340440349944, "severity": "HIGH", "orig_label_idx": 473}, {"idx": 110, "img": "images/n06596364_10701.JPEG", "filename": "n06596364_10701.JPEG", "orig_label": "comic book", "orig_label_zh": "漫画书", "vlm_label": "toyshop", "vlm_label_zh": "玩具店", "vlm_score": 0.9998119473457336, "orig_score": 7.915002788649872e-05, "gap": 0.9997327973178473, "severity": "HIGH", "orig_label_idx": 917}, {"idx": 111, "img": "images/n03017168_32522.JPEG", "filename": "n03017168_32522.JPEG", "orig_label": "chime", "orig_label_zh": "编钟", "vlm_label": "bell cote", "vlm_label_zh": "钟楼", "vlm_score": 0.9998218417167664, "orig_score": 9.180673077935352e-05, "gap": 0.999730034985987, "severity": "HIGH", "orig_label_idx": 494}, {"idx": 112, "img": "images/n03201208_44335.JPEG", "filename": "n03201208_44335.JPEG", "orig_label": "dining table", "orig_label_zh": "餐桌", "vlm_label": "menu", "vlm_label_zh": "菜单", "vlm_score": 0.9997820258140564, "orig_score": 6.038418723619543e-05, "gap": 0.9997216416268202, "severity": "HIGH", "orig_label_idx": 532}, {"idx": 113, "img": "images/n04116512_2718.JPEG", "filename": "n04116512_2718.JPEG", "orig_label": "rubber eraser", "orig_label_zh": "橡皮擦", "vlm_label": "pencil box", "vlm_label_zh": "铅笔盒", "vlm_score": 0.9997885823249816, "orig_score": 6.743110134266317e-05, "gap": 0.999721151223639, "severity": "HIGH", "orig_label_idx": 767}, {"idx": 114, "img": "images/n02776631_16373.JPEG", "filename": "n02776631_16373.JPEG", "orig_label": "bakery", "orig_label_zh": "面包店", "vlm_label": "cheeseburger", "vlm_label_zh": "芝士汉堡", "vlm_score": 0.9997209906578064, "orig_score": 1.290848494761576e-08, "gap": 0.9997209777493214, "severity": "HIGH", "orig_label_idx": 415}, {"idx": 115, "img": "images/n13133613_70537.JPEG", "filename": "n13133613_70537.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9997261166572572, "orig_score": 5.4817128329887055e-06, "gap": 0.999720634944424, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 116, "img": "images/n13133613_69211.JPEG", "filename": "n13133613_69211.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9997245669364928, "orig_score": 6.94250093147275e-06, "gap": 0.9997176244355614, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 117, "img": "images/n03347037_17588.JPEG", "filename": "n03347037_17588.JPEG", "orig_label": "fire screen", "orig_label_zh": "火炉栏", "vlm_label": "space heater", "vlm_label_zh": "空间加热器", "vlm_score": 0.99971741437912, "orig_score": 8.234499304649034e-09, "gap": 0.9997174061446206, "severity": "HIGH", "orig_label_idx": 556}, {"idx": 118, "img": "images/n07892512_14491.JPEG", "filename": "n07892512_14491.JPEG", "orig_label": "red wine", "orig_label_zh": "红葡萄酒", "vlm_label": "hamper", "vlm_label_zh": "洗衣篮", "vlm_score": 0.9997690320014954, "orig_score": 5.292261266731657e-05, "gap": 0.999716109388828, "severity": "HIGH", "orig_label_idx": 966}, {"idx": 119, "img": "images/n03529860_9925.JPEG", "filename": "n03529860_9925.JPEG", "orig_label": "home theater", "orig_label_zh": "家庭影院", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9997782111167908, "orig_score": 6.617943290621042e-05, "gap": 0.9997120316838846, "severity": "HIGH", "orig_label_idx": 598}, {"idx": 120, "img": "images/n04152593_8678.JPEG", "filename": "n04152593_8678.JPEG", "orig_label": "screen", "orig_label_zh": "屏幕", "vlm_label": "oscilloscope", "vlm_label_zh": "示波器", "vlm_score": 0.9997147917747498, "orig_score": 6.531672170240199e-06, "gap": 0.9997082601025796, "severity": "HIGH", "orig_label_idx": 782}, {"idx": 121, "img": "images/n07920052_6338.JPEG", "filename": "n07920052_6338.JPEG", "orig_label": "espresso", "orig_label_zh": "浓缩咖啡", "vlm_label": "eggnog", "vlm_label_zh": "蛋奶酒", "vlm_score": 0.999704658985138, "orig_score": 1.195753839056124e-06, "gap": 0.9997034632312988, "severity": "HIGH", "orig_label_idx": 967}, {"idx": 122, "img": "images/n03970156_10351.JPEG", "filename": "n03970156_10351.JPEG", "orig_label": "plunger", "orig_label_zh": "皮搋子", "vlm_label": "toilet seat", "vlm_label_zh": "马桶座圈", "vlm_score": 0.9997099041938782, "orig_score": 6.931827556400094e-06, "gap": 0.9997029723663218, "severity": "HIGH", "orig_label_idx": 731}, {"idx": 123, "img": "images/n03706229_5078.JPEG", "filename": "n03706229_5078.JPEG", "orig_label": "magnetic compass", "orig_label_zh": "指南针", "vlm_label": "digital watch", "vlm_label_zh": "电子表", "vlm_score": 0.9997134804725648, "orig_score": 1.5591820556437597e-05, "gap": 0.9996978886520084, "severity": "HIGH", "orig_label_idx": 635}, {"idx": 124, "img": "images/n03461385_51467.JPEG", "filename": "n03461385_51467.JPEG", "orig_label": "grocery store", "orig_label_zh": "杂货店", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.9996981620788574, "orig_score": 3.602149035941693e-06, "gap": 0.9996945599298216, "severity": "HIGH", "orig_label_idx": 582}, {"idx": 125, "img": "images/n04116512_19920.JPEG", "filename": "n04116512_19920.JPEG", "orig_label": "rubber eraser", "orig_label_zh": "橡皮擦", "vlm_label": "pencil box", "vlm_label_zh": "铅笔盒", "vlm_score": 0.9996927976608276, "orig_score": 2.9357263287010933e-09, "gap": 0.9996927947251012, "severity": "HIGH", "orig_label_idx": 767}, {"idx": 126, "img": "images/n13133613_55478.JPEG", "filename": "n13133613_55478.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9997568726539612, "orig_score": 6.419945566449314e-05, "gap": 0.9996926731982968, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 127, "img": "images/n01530575_1717.JPEG", "filename": "n01530575_1717.JPEG", "orig_label": "brambling", "orig_label_zh": "燕雀", "vlm_label": "house finch", "vlm_label_zh": "家朱雀", "vlm_score": 0.9996939897537231, "orig_score": 1.8085773945131225e-06, "gap": 0.9996921811763286, "severity": "HIGH", "orig_label_idx": 10}, {"idx": 128, "img": "images/n13133613_24325.JPEG", "filename": "n13133613_24325.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9996931552886964, "orig_score": 2.9119523787812795e-06, "gap": 0.9996902433363176, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 129, "img": "images/n04152593_16488.JPEG", "filename": "n04152593_16488.JPEG", "orig_label": "screen", "orig_label_zh": "屏幕", "vlm_label": "oscilloscope", "vlm_label_zh": "示波器", "vlm_score": 0.9996845722198486, "orig_score": 1.8165879964726628e-06, "gap": 0.9996827556318522, "severity": "HIGH", "orig_label_idx": 782}, {"idx": 130, "img": "images/n04548280_24170.JPEG", "filename": "n04548280_24170.JPEG", "orig_label": "wall clock", "orig_label_zh": "挂钟", "vlm_label": "studio couch", "vlm_label_zh": "沙发床", "vlm_score": 0.9996994733810424, "orig_score": 1.692478144832421e-05, "gap": 0.9996825485995942, "severity": "HIGH", "orig_label_idx": 892}, {"idx": 131, "img": "images/n04041544_3549.JPEG", "filename": "n04041544_3549.JPEG", "orig_label": "radio", "orig_label_zh": "收音机", "vlm_label": "modem", "vlm_label_zh": "调制解调器", "vlm_score": 0.99966561794281, "orig_score": 7.754069883958437e-06, "gap": 0.999657863872926, "severity": "HIGH", "orig_label_idx": 754}, {"idx": 132, "img": "images/n02951585_29737.JPEG", "filename": "n02951585_29737.JPEG", "orig_label": "can opener", "orig_label_zh": "开罐器", "vlm_label": "corkscrew", "vlm_label_zh": "开瓶器", "vlm_score": 0.999729335308075, "orig_score": 7.828621164662763e-05, "gap": 0.9996510490964284, "severity": "HIGH", "orig_label_idx": 473}, {"idx": 133, "img": "images/n02939185_22611.JPEG", "filename": "n02939185_22611.JPEG", "orig_label": "caldron", "orig_label_zh": "大锅", "vlm_label": "hot pot", "vlm_label_zh": "火锅", "vlm_score": 0.9996514320373536, "orig_score": 5.453498488350306e-07, "gap": 0.9996508866875048, "severity": "HIGH", "orig_label_idx": 469}, {"idx": 134, "img": "images/n03133878_3389.JPEG", "filename": "n03133878_3389.JPEG", "orig_label": "Crock Pot", "orig_label_zh": "慢炖锅", "vlm_label": "studio couch", "vlm_label_zh": "沙发床", "vlm_score": 0.9996504783630372, "orig_score": 1.4374816892370743e-09, "gap": 0.9996504769255554, "severity": "HIGH", "orig_label_idx": 521}, {"idx": 135, "img": "images/n02992529_23516.JPEG", "filename": "n02992529_23516.JPEG", "orig_label": "cellular telephone", "orig_label_zh": "手机", "vlm_label": "iPod", "vlm_label_zh": "iPod", "vlm_score": 0.999746024608612, "orig_score": 0.0001019156989059, "gap": 0.999644108909706, "severity": "HIGH", "orig_label_idx": 487}, {"idx": 136, "img": "images/n03814639_5131.JPEG", "filename": "n03814639_5131.JPEG", "orig_label": "neck brace", "orig_label_zh": "颈托", "vlm_label": "pool table", "vlm_label_zh": "台球桌", "vlm_score": 0.999640703201294, "orig_score": 1.5730983182749012e-09, "gap": 0.9996407016281956, "severity": "HIGH", "orig_label_idx": 678}, {"idx": 137, "img": "images/n03662601_8944.JPEG", "filename": "n03662601_8944.JPEG", "orig_label": "lifeboat", "orig_label_zh": "救生艇", "vlm_label": "Pembroke", "vlm_label_zh": "彭布罗克威尔士柯基犬", "vlm_score": 0.999640703201294, "orig_score": 1.766493369359523e-06, "gap": 0.9996389367079246, "severity": "HIGH", "orig_label_idx": 625}, {"idx": 138, "img": "images/n01980166_2225.JPEG", "filename": "n01980166_2225.JPEG", "orig_label": "fiddler crab", "orig_label_zh": "招潮蟹", "vlm_label": "ruddy turnstone", "vlm_label_zh": "翻石鹬", "vlm_score": 0.9996440410614014, "orig_score": 5.671740382240387e-06, "gap": 0.9996383693210192, "severity": "HIGH", "orig_label_idx": 120}, {"idx": 139, "img": "images/n04525038_43179.JPEG", "filename": "n04525038_43179.JPEG", "orig_label": "velvet", "orig_label_zh": "天鹅绒", "vlm_label": "apron", "vlm_label_zh": "围裙", "vlm_score": 0.9996387958526612, "orig_score": 4.559562398753769e-07, "gap": 0.9996383398964211, "severity": "HIGH", "orig_label_idx": 885}, {"idx": 140, "img": "images/n04404412_1229.JPEG", "filename": "n04404412_1229.JPEG", "orig_label": "television", "orig_label_zh": "电视", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9996824264526368, "orig_score": 4.5818578655598685e-05, "gap": 0.9996366078739812, "severity": "HIGH", "orig_label_idx": 851}, {"idx": 141, "img": "images/n03141823_10309.JPEG", "filename": "n03141823_10309.JPEG", "orig_label": "crutch", "orig_label_zh": "拐杖", "vlm_label": "seat belt", "vlm_label_zh": "安全带", "vlm_score": 0.999692440032959, "orig_score": 5.734325895900838e-05, "gap": 0.999635096774, "severity": "HIGH", "orig_label_idx": 523}, {"idx": 142, "img": "images/n03529860_2932.JPEG", "filename": "n03529860_2932.JPEG", "orig_label": "home theater", "orig_label_zh": "家庭影院", "vlm_label": "entertainment center", "vlm_label_zh": "娱乐中心", "vlm_score": 0.9997215867042542, "orig_score": 9.610047709429637e-05, "gap": 0.99962548622716, "severity": "HIGH", "orig_label_idx": 598}, {"idx": 143, "img": "images/n03710637_2159.JPEG", "filename": "n03710637_2159.JPEG", "orig_label": "maillot", "orig_label_zh": "紧身衣", "vlm_label": "bikini", "vlm_label_zh": "比基尼", "vlm_score": 0.999716579914093, "orig_score": 9.484878682997078e-05, "gap": 0.999621731127263, "severity": "HIGH", "orig_label_idx": 638}, {"idx": 144, "img": "images/n02281406_1772.JPEG", "filename": "n02281406_1772.JPEG", "orig_label": "sulphur butterfly", "orig_label_zh": "黄粉蝶", "vlm_label": "monarch", "vlm_label_zh": "帝王蝶", "vlm_score": 0.999653458595276, "orig_score": 3.1777992262504995e-05, "gap": 0.9996216806030134, "severity": "HIGH", "orig_label_idx": 325}, {"idx": 145, "img": "images/n07932039_10047.JPEG", "filename": "n07932039_10047.JPEG", "orig_label": "eggnog", "orig_label_zh": "蛋奶酒", "vlm_label": "ice cream", "vlm_label_zh": "冰淇淋", "vlm_score": 0.9996304512023926, "orig_score": 9.348139428766444e-06, "gap": 0.9996211030629638, "severity": "HIGH", "orig_label_idx": 969}, {"idx": 146, "img": "images/n03874599_8137.JPEG", "filename": "n03874599_8137.JPEG", "orig_label": "padlock", "orig_label_zh": "挂锁", "vlm_label": "purse", "vlm_label_zh": "钱包", "vlm_score": 0.9996212720870972, "orig_score": 1.6839697991599678e-06, "gap": 0.999619588117298, "severity": "HIGH", "orig_label_idx": 695}, {"idx": 147, "img": "images/n09246464_22475.JPEG", "filename": "n09246464_22475.JPEG", "orig_label": "cliff", "orig_label_zh": "悬崖", "vlm_label": "cliff dwelling", "vlm_label_zh": "崖居", "vlm_score": 0.9996260404586792, "orig_score": 6.601364475500304e-06, "gap": 0.9996194390942036, "severity": "HIGH", "orig_label_idx": 972}, {"idx": 148, "img": "images/n13133613_10120.JPEG", "filename": "n13133613_10120.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.999622106552124, "orig_score": 3.812590193774668e-06, "gap": 0.9996182939619302, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 149, "img": "images/n13133613_15056.JPEG", "filename": "n13133613_15056.JPEG", "orig_label": "ear", "orig_label_zh": "玉米穗", "vlm_label": "corn", "vlm_label_zh": "玉米", "vlm_score": 0.9996441602706908, "orig_score": 2.62406774709234e-05, "gap": 0.99961791959322, "severity": "HIGH", "orig_label_idx": 998}, {"idx": 150, "img": "images/n07716906_8036.JPEG", "filename": "n07716906_8036.JPEG", "orig_label": "spaghetti squash", "orig_label_zh": "金丝瓜", "vlm_label": "butternut squash", "vlm_label_zh": "胡桃南瓜", "vlm_score": 0.9996984004974364, "orig_score": 8.252141560660675e-05, "gap": 0.99961587908183, "severity": "HIGH", "orig_label_idx": 940}, {"idx": 151, "img": "images/n03461385_57246.JPEG", "filename": "n03461385_57246.JPEG", "orig_label": "grocery store", "orig_label_zh": "杂货店", "vlm_label": "butcher shop", "vlm_label_zh": "肉店", "vlm_score": 0.999630570411682, "orig_score": 1.608382626727689e-05, "gap": 0.9996144865854149, "severity": "HIGH", "orig_label_idx": 582}, {"idx": 152, "img": "images/n04116512_51503.JPEG", "filename": "n04116512_51503.JPEG", "orig_label": "rubber eraser", "orig_label_zh": "橡皮擦", "vlm_label": "binder", "vlm_label_zh": "活页夹", "vlm_score": 0.999613344669342, "orig_score": 2.973158871877324e-11, "gap": 0.9996133446396104, "severity": "HIGH", "orig_label_idx": 767}, {"idx": 153, "img": "images/n04507155_2984.JPEG", "filename": "n04507155_2984.JPEG", "orig_label": "umbrella", "orig_label_zh": "雨伞", "vlm_label": "gondola", "vlm_label_zh": "贡多拉", "vlm_score": 0.999630331993103, "orig_score": 2.1711663066525944e-05, "gap": 0.9996086203300364, "severity": "HIGH", "orig_label_idx": 879}, {"idx": 154, "img": "images/n02493509_19580.JPEG", "filename": "n02493509_19580.JPEG", "orig_label": "titi", "orig_label_zh": "伶猴", "vlm_label": "colobus", "vlm_label_zh": "疣猴", "vlm_score": 0.9995996356010436, "orig_score": 8.016858288328876e-08, "gap": 0.9995995554324608, "severity": "HIGH", "orig_label_idx": 380}, {"idx": 155, "img": "images/n03976657_3066.JPEG", "filename": "n03976657_3066.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9996981620788574, "orig_score": 0.0001055970133165, "gap": 0.9995925650655408, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 156, "img": "images/n03445777_6033.JPEG", "filename": "n03445777_6033.JPEG", "orig_label": "golf ball", "orig_label_zh": "高尔夫球", "vlm_label": "basketball", "vlm_label_zh": "篮球", "vlm_score": 0.9995883107185364, "orig_score": 1.744159874306206e-07, "gap": 0.999588136302549, "severity": "HIGH", "orig_label_idx": 574}, {"idx": 157, "img": "images/n02892767_17840.JPEG", "filename": "n02892767_17840.JPEG", "orig_label": "brassiere", "orig_label_zh": "胸罩", "vlm_label": "bikini", "vlm_label_zh": "比基尼", "vlm_score": 0.9996246099472046, "orig_score": 3.905673656845465e-05, "gap": 0.999585553210636, "severity": "HIGH", "orig_label_idx": 459}, {"idx": 158, "img": "images/n03127747_9283.JPEG", "filename": "n03127747_9283.JPEG", "orig_label": "crash helmet", "orig_label_zh": "安全头盔", "vlm_label": "go-kart", "vlm_label_zh": "卡丁车", "vlm_score": 0.9995835423469543, "orig_score": 3.0276048335053936e-08, "gap": 0.999583512070906, "severity": "HIGH", "orig_label_idx": 518}, {"idx": 159, "img": "images/n04118776_6350.JPEG", "filename": "n04118776_6350.JPEG", "orig_label": "rule", "orig_label_zh": "尺子", "vlm_label": "slide rule", "vlm_label_zh": "计算尺", "vlm_score": 0.999588429927826, "orig_score": 8.97475183592178e-06, "gap": 0.99957945517599, "severity": "HIGH", "orig_label_idx": 769}, {"idx": 160, "img": "images/n07590611_11108.JPEG", "filename": "n07590611_11108.JPEG", "orig_label": "hot pot", "orig_label_zh": "火锅", "vlm_label": "Crock Pot", "vlm_label_zh": "慢炖锅", "vlm_score": 0.9995802044868468, "orig_score": 2.636575800352148e-06, "gap": 0.9995775679110466, "severity": "HIGH", "orig_label_idx": 926}, {"idx": 161, "img": "images/n02865351_1323.JPEG", "filename": "n02865351_1323.JPEG", "orig_label": "bolo tie", "orig_label_zh": "波洛领带", "vlm_label": "Windsor tie", "vlm_label_zh": "温莎领带", "vlm_score": 0.9995976090431212, "orig_score": 2.1505784388864413e-05, "gap": 0.9995761032587324, "severity": "HIGH", "orig_label_idx": 451}, {"idx": 162, "img": "images/n02704792_3622.JPEG", "filename": "n02704792_3622.JPEG", "orig_label": "amphibian", "orig_label_zh": "两栖车辆", "vlm_label": "tank", "vlm_label_zh": "坦克", "vlm_score": 0.9995753169059752, "orig_score": 2.966299916806747e-07, "gap": 0.9995750202759836, "severity": "HIGH", "orig_label_idx": 408}, {"idx": 163, "img": "images/n04435653_7903.JPEG", "filename": "n04435653_7903.JPEG", "orig_label": "tile roof", "orig_label_zh": "瓦屋顶", "vlm_label": "thatch", "vlm_label_zh": "茅草屋顶", "vlm_score": 0.9996434450149536, "orig_score": 6.993372517172247e-05, "gap": 0.999573511289782, "severity": "HIGH", "orig_label_idx": 858}, {"idx": 164, "img": "images/n04479046_13039.JPEG", "filename": "n04479046_13039.JPEG", "orig_label": "trench coat", "orig_label_zh": "风衣", "vlm_label": "pirate", "vlm_label_zh": "海盗船", "vlm_score": 0.999569833278656, "orig_score": 7.66632751947327e-07, "gap": 0.999569066645904, "severity": "HIGH", "orig_label_idx": 869}, {"idx": 165, "img": "images/n01630670_5684.JPEG", "filename": "n01630670_5684.JPEG", "orig_label": "common newt", "orig_label_zh": "普通蝾螈", "vlm_label": "axolotl", "vlm_label_zh": "美西螈", "vlm_score": 0.9995741248130798, "orig_score": 6.05873174208682e-06, "gap": 0.9995680660813376, "severity": "HIGH", "orig_label_idx": 26}, {"idx": 166, "img": "images/n09399592_30278.JPEG", "filename": "n09399592_30278.JPEG", "orig_label": "promontory", "orig_label_zh": "海角", "vlm_label": "leatherback turtle", "vlm_label_zh": "棱皮龟", "vlm_score": 0.9995675683021544, "orig_score": 1.1825688517319577e-07, "gap": 0.9995674500452694, "severity": "HIGH", "orig_label_idx": 976}, {"idx": 167, "img": "images/n03781244_138999.JPEG", "filename": "n03781244_138999.JPEG", "orig_label": "monastery", "orig_label_zh": "修道院", "vlm_label": "gondola", "vlm_label_zh": "贡多拉", "vlm_score": 0.9995710253715516, "orig_score": 4.029334832011955e-06, "gap": 0.9995669960367196, "severity": "HIGH", "orig_label_idx": 663}, {"idx": 168, "img": "images/n07714571_18526.JPEG", "filename": "n07714571_18526.JPEG", "orig_label": "head cabbage", "orig_label_zh": "卷心菜", "vlm_label": "hotdog", "vlm_label_zh": "热狗", "vlm_score": 0.9995657801628112, "orig_score": 1.2699235441004932e-08, "gap": 0.9995657674635758, "severity": "HIGH", "orig_label_idx": 936}, {"idx": 169, "img": "images/n04591713_6575.JPEG", "filename": "n04591713_6575.JPEG", "orig_label": "wine bottle", "orig_label_zh": "酒瓶", "vlm_label": "hamper", "vlm_label_zh": "洗衣篮", "vlm_score": 0.9996067881584167, "orig_score": 4.246654862072319e-05, "gap": 0.999564321609796, "severity": "HIGH", "orig_label_idx": 907}, {"idx": 170, "img": "images/n03976657_24837.JPEG", "filename": "n03976657_24837.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.999710500240326, "orig_score": 0.0001510409056209, "gap": 0.999559459334705, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 171, "img": "images/n04033995_14978.JPEG", "filename": "n04033995_14978.JPEG", "orig_label": "quilt", "orig_label_zh": "被子", "vlm_label": "four-poster", "vlm_label_zh": "四柱床", "vlm_score": 0.9995633959770204, "orig_score": 5.071540726930834e-06, "gap": 0.9995583244362932, "severity": "HIGH", "orig_label_idx": 750}, {"idx": 172, "img": "images/n12144580_7410.JPEG", "filename": "n12144580_7410.JPEG", "orig_label": "corn", "orig_label_zh": "玉米", "vlm_label": "guacamole", "vlm_label_zh": "鳄梨酱", "vlm_score": 0.99955815076828, "orig_score": 8.129282491609048e-08, "gap": 0.9995580694754552, "severity": "HIGH", "orig_label_idx": 987}, {"idx": 173, "img": "images/n03594945_35909.JPEG", "filename": "n03594945_35909.JPEG", "orig_label": "jeep", "orig_label_zh": "吉普车", "vlm_label": "police van", "vlm_label_zh": "警车", "vlm_score": 0.9995595812797546, "orig_score": 1.894279762382212e-06, "gap": 0.9995576869999924, "severity": "HIGH", "orig_label_idx": 609}, {"idx": 174, "img": "images/n04560804_1923.JPEG", "filename": "n04560804_1923.JPEG", "orig_label": "water jug", "orig_label_zh": "水壶", "vlm_label": "refrigerator", "vlm_label_zh": "冰箱", "vlm_score": 0.9995693564414978, "orig_score": 1.2120624887757003e-05, "gap": 0.99955723581661, "severity": "HIGH", "orig_label_idx": 899}, {"idx": 175, "img": "images/n02795169_40013.JPEG", "filename": "n02795169_40013.JPEG", "orig_label": "barrel", "orig_label_zh": "桶", "vlm_label": "rain barrel", "vlm_label_zh": "雨水桶", "vlm_score": 0.999562919139862, "orig_score": 5.794851404061774e-06, "gap": 0.999557124288458, "severity": "HIGH", "orig_label_idx": 427}, {"idx": 176, "img": "images/n02206856_6728.JPEG", "filename": "n02206856_6728.JPEG", "orig_label": "bee", "orig_label_zh": "蜜蜂", "vlm_label": "monarch", "vlm_label_zh": "帝王蝶", "vlm_score": 0.9995550513267516, "orig_score": 7.563576218672097e-06, "gap": 0.999547487750533, "severity": "HIGH", "orig_label_idx": 309}, {"idx": 177, "img": "images/n02892767_19533.JPEG", "filename": "n02892767_19533.JPEG", "orig_label": "brassiere", "orig_label_zh": "胸罩", "vlm_label": "bikini", "vlm_label_zh": "比基尼", "vlm_score": 0.9995843768119812, "orig_score": 3.698444561450742e-05, "gap": 0.9995473923663668, "severity": "HIGH", "orig_label_idx": 459}, {"idx": 178, "img": "images/n07753592_5744.JPEG", "filename": "n07753592_5744.JPEG", "orig_label": "banana", "orig_label_zh": "香蕉", "vlm_label": "trifle", "vlm_label_zh": "松糕", "vlm_score": 0.999546468257904, "orig_score": 5.567920311477792e-07, "gap": 0.9995459114658728, "severity": "HIGH", "orig_label_idx": 954}, {"idx": 179, "img": "images/n02120505_10205.JPEG", "filename": "n02120505_10205.JPEG", "orig_label": "grey fox", "orig_label_zh": "灰狐", "vlm_label": "fox squirrel", "vlm_label_zh": "狐松鼠", "vlm_score": 0.9997220635414124, "orig_score": 0.0001780572929419, "gap": 0.9995440062484704, "severity": "HIGH", "orig_label_idx": 280}, {"idx": 180, "img": "images/n02071294_6256.JPEG", "filename": "n02071294_6256.JPEG", "orig_label": "killer whale", "orig_label_zh": "虎鲸", "vlm_label": "grey whale", "vlm_label_zh": "灰鲸", "vlm_score": 0.9996082186698914, "orig_score": 7.188518065959215e-05, "gap": 0.9995363334892318, "severity": "HIGH", "orig_label_idx": 148}, {"idx": 181, "img": "images/n03075370_4497.JPEG", "filename": "n03075370_4497.JPEG", "orig_label": "combination lock", "orig_label_zh": "密码锁", "vlm_label": "piggy bank", "vlm_label_zh": "存钱罐", "vlm_score": 0.9995355606079102, "orig_score": 1.5690599752815618e-07, "gap": 0.9995354037019126, "severity": "HIGH", "orig_label_idx": 507}, {"idx": 182, "img": "images/n03866082_8025.JPEG", "filename": "n03866082_8025.JPEG", "orig_label": "overskirt", "orig_label_zh": "罩裙", "vlm_label": "miniskirt", "vlm_label_zh": "迷你裙", "vlm_score": 0.999756157398224, "orig_score": 0.0002241493493784, "gap": 0.9995320080488456, "severity": "HIGH", "orig_label_idx": 689}, {"idx": 183, "img": "images/n02109961_14202.JPEG", "filename": "n02109961_14202.JPEG", "orig_label": "Eskimo dog", "orig_label_zh": "爱斯基摩犬", "vlm_label": "dogsled", "vlm_label_zh": "狗拉雪橇", "vlm_score": 0.999653697013855, "orig_score": 0.0001233891962328, "gap": 0.999530307817622, "severity": "HIGH", "orig_label_idx": 248}, {"idx": 184, "img": "images/n09193705_12514.JPEG", "filename": "n09193705_12514.JPEG", "orig_label": "alp", "orig_label_zh": "高山", "vlm_label": "volcano", "vlm_label_zh": "火山", "vlm_score": 0.999528169631958, "orig_score": 1.1911861292901449e-06, "gap": 0.9995269784458288, "severity": "HIGH", "orig_label_idx": 970}, {"idx": 185, "img": "images/n02109961_50331.JPEG", "filename": "n02109961_50331.JPEG", "orig_label": "Eskimo dog", "orig_label_zh": "爱斯基摩犬", "vlm_label": "dogsled", "vlm_label_zh": "狗拉雪橇", "vlm_score": 0.9995402097702026, "orig_score": 1.4620784895669203e-05, "gap": 0.999525588985307, "severity": "HIGH", "orig_label_idx": 248}, {"idx": 186, "img": "images/n03877845_12147.JPEG", "filename": "n03877845_12147.JPEG", "orig_label": "palace", "orig_label_zh": "宫殿", "vlm_label": "maze", "vlm_label_zh": "迷宫", "vlm_score": 0.9995250701904296, "orig_score": 7.089051337061392e-07, "gap": 0.999524361285296, "severity": "HIGH", "orig_label_idx": 698}, {"idx": 187, "img": "images/n02137549_5336.JPEG", "filename": "n02137549_5336.JPEG", "orig_label": "mongoose", "orig_label_zh": "猫鼬", "vlm_label": "meerkat", "vlm_label_zh": "狐獴", "vlm_score": 0.9996104836463928, "orig_score": 8.686090586706996e-05, "gap": 0.9995236227405258, "severity": "HIGH", "orig_label_idx": 298}, {"idx": 188, "img": "images/n03777754_1749.JPEG", "filename": "n03777754_1749.JPEG", "orig_label": "modem", "orig_label_zh": "调制解调器", "vlm_label": "desktop computer", "vlm_label_zh": "台式电脑", "vlm_score": 0.999544084072113, "orig_score": 2.0968009266653095e-05, "gap": 0.9995231160628464, "severity": "HIGH", "orig_label_idx": 662}, {"idx": 189, "img": "images/n07860988_26086.JPEG", "filename": "n07860988_26086.JPEG", "orig_label": "dough", "orig_label_zh": "面团", "vlm_label": "potpie", "vlm_label_zh": "馅饼", "vlm_score": 0.9995237588882446, "orig_score": 1.583705966368143e-06, "gap": 0.9995221751822784, "severity": "HIGH", "orig_label_idx": 961}, {"idx": 190, "img": "images/n02109961_529.JPEG", "filename": "n02109961_529.JPEG", "orig_label": "Eskimo dog", "orig_label_zh": "爱斯基摩犬", "vlm_label": "dogsled", "vlm_label_zh": "狗拉雪橇", "vlm_score": 0.999681830406189, "orig_score": 0.0001642892311792, "gap": 0.9995175411750096, "severity": "HIGH", "orig_label_idx": 248}, {"idx": 191, "img": "images/n02012849_9584.JPEG", "filename": "n02012849_9584.JPEG", "orig_label": "crane", "orig_label_zh": "鹤", "vlm_label": "little blue heron", "vlm_label_zh": "小蓝鹭", "vlm_score": 0.9995306730270386, "orig_score": 1.4473396731773391e-05, "gap": 0.9995161996303068, "severity": "HIGH", "orig_label_idx": 134}, {"idx": 192, "img": "images/n04482393_1783.JPEG", "filename": "n04482393_1783.JPEG", "orig_label": "tricycle", "orig_label_zh": "三轮车", "vlm_label": "bicycle-built-for-two", "vlm_label_zh": "双人自行车", "vlm_score": 0.9997350573539734, "orig_score": 0.0002209492231486, "gap": 0.9995141081308248, "severity": "HIGH", "orig_label_idx": 870}, {"idx": 193, "img": "images/n01530575_487.JPEG", "filename": "n01530575_487.JPEG", "orig_label": "brambling", "orig_label_zh": "燕雀", "vlm_label": "house finch", "vlm_label_zh": "家朱雀", "vlm_score": 0.9995087385177612, "orig_score": 7.156112928896619e-07, "gap": 0.9995080229064685, "severity": "HIGH", "orig_label_idx": 10}, {"idx": 194, "img": "images/n09246464_10246.JPEG", "filename": "n09246464_10246.JPEG", "orig_label": "cliff", "orig_label_zh": "悬崖", "vlm_label": "cliff dwelling", "vlm_label_zh": "崖居", "vlm_score": 0.9995716214179992, "orig_score": 6.502686301246285e-05, "gap": 0.9995065945549868, "severity": "HIGH", "orig_label_idx": 972}, {"idx": 195, "img": "images/n07716906_471.JPEG", "filename": "n07716906_471.JPEG", "orig_label": "spaghetti squash", "orig_label_zh": "金丝瓜", "vlm_label": "jack-o'-lantern", "vlm_label_zh": "南瓜灯", "vlm_score": 0.9995068311691284, "orig_score": 2.119613100148854e-06, "gap": 0.9995047115560284, "severity": "HIGH", "orig_label_idx": 940}, {"idx": 196, "img": "images/n03976657_831.JPEG", "filename": "n03976657_831.JPEG", "orig_label": "pole", "orig_label_zh": "杆子", "vlm_label": "totem pole", "vlm_label_zh": "图腾柱", "vlm_score": 0.9996227025985718, "orig_score": 0.0001208775429404, "gap": 0.9995018250556312, "severity": "HIGH", "orig_label_idx": 733}, {"idx": 197, "img": "images/n04040759_7930.JPEG", "filename": "n04040759_7930.JPEG", "orig_label": "radiator", "orig_label_zh": "暖气片", "vlm_label": "grille", "vlm_label_zh": "格栅", "vlm_score": 0.9995977282524108, "orig_score": 0.0001000297488644, "gap": 0.9994976985035464, "severity": "HIGH", "orig_label_idx": 753}, {"idx": 198, "img": "images/n02066245_8505.JPEG", "filename": "n02066245_8505.JPEG", "orig_label": "grey whale", "orig_label_zh": "灰鲸", "vlm_label": "killer whale", "vlm_label_zh": "虎鲸", "vlm_score": 0.9994957447052002, "orig_score": 3.506143002596218e-06, "gap": 0.9994922385621976, "severity": "HIGH", "orig_label_idx": 147}, {"idx": 199, "img": "images/n04336792_8947.JPEG", "filename": "n04336792_8947.JPEG", "orig_label": "stretcher", "orig_label_zh": "担架", "vlm_label": "folding chair", "vlm_label_zh": "折叠椅", "vlm_score": 0.9994957447052002, "orig_score": 4.73342652185238e-06, "gap": 0.9994910112786785, "severity": "HIGH", "orig_label_idx": 830}];
+
+// ===== 审核状态 =====
+// decisions[idx] = { decision: "CORRECT*2"|"CORRECT"|"INCORRECT"|"UNCLEAR"|null }
+//   CORRECT*2 = 模型质疑正确且CLIP建议标签正确 (label noise, strongest)
+//   CORRECT   = 模型质疑正确但CLIP建议标签错误 (label is wrong)
+//   INCORRECT = 模型质疑错误，原标签正确 (false alarm)
+//   UNCLEAR   = 无法判断
+const decisions = SAMPLES.map(() => ({ decision: null }));
+
+// ===== 渲染所有样本 =====
+function renderAll() {
+  const container = document.getElementById("samples-container");
+  container.innerHTML = SAMPLES.map((s, i) => {
+    const sev = s.severity;
+    const gapClass = s.gap > 0.5 ? "gap-high" : (s.gap > 0.3 ? "gap-med" : "gap-low");
+    const gapStr = s.gap.toFixed(4);
+
+    return `
+    <div class="sample severity-${sev}" id="sample-${i}" data-idx="${i}">
+      ${ s.img
+        ? `<img src="${s.img}" alt="sample ${i}" loading="lazy"
+             onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+           <div class="img-placeholder" style="display:none">图片未找到</div>`
+        : `<div class="img-placeholder">无图片</div>`
+      }
+      <div class="info">
+        <div class="row"><span class="key">#</span><span class="val">${i + 1} / ${SAMPLES.length}</span></div>
+        <div class="row">
+          <span class="key">原始标签</span>
+          <span class="val orig-label">${s.orig_label}${s.orig_label_zh ? ' （' + s.orig_label_zh + '）' : ''}</span>
+        </div>
+        <div class="row">
+          <span class="key">CLIP 判断</span>
+          <span class="val vlm-label">${s.vlm_label}${s.vlm_label_zh ? ' （' + s.vlm_label_zh + '）' : ''}</span>
+        </div>
+        <div class="row">
+          <span class="key">置信度差距</span>
+          <span class="val ${gapClass}">${gapStr}</span>
+          <span style="font-size:11px;color:#aaa;">(CLIP ${s.vlm_score.toFixed(4)} vs 原始 ${s.orig_score.toFixed(6)})</span>
+        </div>
+      </div>
+      <div class="decision-group" id="btns-${i}">
+        <button class="btn btn-correct2" onclick="decide(${i}, 'CORRECT*2')" id="btn-correct2-${i}"
+                title="模型质疑正确，且 CLIP 建议标签也正确 —— 标签噪声！">
+          CORRECT*2
+        </button>
+        <button class="btn btn-correct" onclick="decide(${i}, 'CORRECT')" id="btn-correct-${i}"
+                title="模型质疑正确，但 CLIP 建议标签错误">
+          CORRECT
+        </button>
+        <button class="btn btn-incorrect" onclick="decide(${i}, 'INCORRECT')" id="btn-incorrect-${i}"
+                title="模型质疑错误 —— 原始标签没问题（假警报）">
+          INCORRECT
+        </button>
+        <button class="btn btn-unclear" onclick="decide(${i}, 'UNCLEAR')" id="btn-unclear-${i}"
+                title="无法判断">
+          UNCLEAR
+        </button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+// ===== 判定逻辑 =====
+function decide(idx, decision) {
+  // 点击已选中的按钮 → 不做任何事（不会取消）
+  if (decisions[idx].decision === decision) return;
+
+  const sampleEl = document.getElementById("sample-" + idx);
+
+  // 记录新判定
+  decisions[idx].decision = decision;
+
+  // 更新按钮样式
+  clearButtons(idx);
+  document.getElementById("btn-" + decision.replace('*','').toLowerCase() + "-" + idx).classList.add("selected");
+
+  // 更新卡片边框颜色
+  const borderMap = { "CORRECT*2": "decided-correct2", CORRECT: "decided-correct", INCORRECT: "decided-incorrect", UNCLEAR: "decided-unclear" };
+  sampleEl.className = "sample severity-" + SAMPLES[idx].severity + " " + borderMap[decision];
+
+  updateStats();
+}
+
+function clearButtons(idx) {
+  ["correct2", "correct", "incorrect", "unclear"].forEach(d => {
+    document.getElementById("btn-" + d + "-" + idx).classList.remove("selected");
+  });
+}
+
+// ===== 统计更新 =====
+function updateStats() {
+  let correct2 = 0, correct = 0, incorrect = 0, unclear = 0, pending = 0;
+  decisions.forEach(d => {
+    if (d.decision === "CORRECT*2") correct2++;
+    else if (d.decision === "CORRECT") correct++;
+    else if (d.decision === "INCORRECT") incorrect++;
+    else if (d.decision === "UNCLEAR") unclear++;
+    else pending++;
+  });
+
+  document.getElementById("cnt-correct2").textContent = correct2;
+  document.getElementById("cnt-correct").textContent = correct;
+  document.getElementById("cnt-incorrect").textContent = incorrect;
+  document.getElementById("cnt-unclear").textContent = unclear;
+  document.getElementById("cnt-pending").textContent = pending;
+
+  const allDone = pending === 0;
+  const btnExport = document.getElementById("btn-export");
+  if (allDone) {
+    btnExport.className = "btn-export ready";
+    btnExport.disabled = false;
+    btnExport.textContent = "导出 CSV ✓";
+  } else {
+    btnExport.className = "btn-export disabled";
+    btnExport.disabled = true;
+    btnExport.textContent = "导出 CSV（" + pending + " 待审核）";
+  }
+}
+
+// ===== 导出 CSV =====
+function exportCSV() {
+  const pending = decisions.filter(d => !d.decision).length;
+  if (pending > 0) {
+    showToast("还有 " + pending + " 个样本未审核，请全部审核后再导出。");
+    return;
+  }
+
+  // 构建 CSV 内容
+  const header = ["image_path", "original_label_name", "vlm_top1_name",
+                  "vlm_top1_score", "original_score", "confidence_gap",
+                  "severity", "human_decision", "human_notes"];
+  const rows = [header.join(",")];
+
+  // 添加一行注释说明判定规则
+  rows.push("# CORRECT*2=模型质疑正确且CLIP建议标签也正确, CORRECT=模型质疑正确但CLIP建议标签错误, INCORRECT=模型质疑错误(原标签正确), UNCLEAR=无法判断");
+
+  SAMPLES.forEach((s, i) => {
+    const d = decisions[i];
+    const row = [
+      '"' + s.img.replace(/"/g, '""') + '"',
+      '"' + s.orig_label.replace(/"/g, '""') + '"',
+      '"' + s.vlm_label.replace(/"/g, '""') + '"',
+      s.vlm_score.toFixed(6),
+      s.orig_score.toFixed(10),
+      s.gap.toFixed(6),
+      s.severity,
+      d.decision || "",
+      '""'
+    ];
+    rows.push(row.join(","));
+  });
+
+  const csvContent = rows.join("\n");
+  const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  const now = new Date();
+  const ts = now.getFullYear() +
+    String(now.getMonth() + 1).padStart(2, "0") +
+    String(now.getDate()).padStart(2, "0") + "_" +
+    String(now.getHours()).padStart(2, "0") +
+    String(now.getMinutes()).padStart(2, "0");
+  a.download = "review_sheet_" + ts + ".csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+
+  showToast("CSV 已导出！可上传回服务器进行分析。");
+}
+
+// ===== Toast =====
+let toastTimer;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2500);
+}
+
+// ===== 键盘快捷键 =====
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+
+  // 找到当前视口中第一个样本
+  let currentIdx = 0;
+  const samples = document.querySelectorAll(".sample");
+  const viewTop = window.scrollY + 120;
+  for (const el of samples) {
+    if (el.offsetTop >= viewTop) {
+      currentIdx = parseInt(el.dataset.idx);
+      break;
+    }
+  }
+
+  switch (e.key) {
+    case "1": decide(currentIdx, "CORRECT*2"); e.preventDefault(); break;
+    case "2": decide(currentIdx, "CORRECT"); e.preventDefault(); break;
+    case "3": decide(currentIdx, "INCORRECT"); e.preventDefault(); break;
+    case "4": decide(currentIdx, "UNCLEAR"); e.preventDefault(); break;
+    case "j": case "J":
+      // 跳转到第一个未审核的样本
+      for (let i = 0; i < SAMPLES.length; i++) {
+        if (!decisions[i].decision) {
+          const el = document.getElementById("sample-" + i);
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+          break;
+        }
+      }
+      e.preventDefault();
+      break;
+  }
+});
+
+// ===== 初始化 =====
+renderAll();
+updateStats();
+</script>
+</body>
+</html>
